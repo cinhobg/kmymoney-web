@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>KMyMoney Web Quick-Input</title>
+    <!-- Tailwind CSS para uma bela interface rápida -->
+    <script src="https://jsdelivr.net"></script>
+    <!-- CDN Oficial do Cliente Supabase JS -->
+    <script src="https://jsdelivr.net"></script>
+</head>
+<body class="bg-gray-100 min-h-screen flex flex-col items-center justify-center p-4">
+
+    <div class="bg-white p-6 rounded-2xl shadow-xl w-full max-w-md">
+        <div class="flex items-center justify-between mb-6">
+            <h1 class="text-2xl font-bold text-gray-800 flex items-center gap-2">
+                💰 KMyMoney QuickEntry
+            </h1>
+            <span id="status-badge" class="px-2 py-1 text-xs rounded-full bg-yellow-100 text-yellow-800">Conectando...</span>
+        </div>
+
+        <!-- Formulário de Transação Rápida -->
+        <form id="tx-form" class="space-y-4">
+            <!-- Conta de Origem (Ativo/Banco) -->
+            <div>
+                <label class="block text-sm font-medium text-gray-700 mb-1">Conta de Origem (Banco/Carteira)</label>
+                <select id="account-source" class="w-full p-2.5 border rounded-lg bg-gray-50 focus:ring-2 focus:ring-blue-500 outline-none" required>
+                    <option value="">Carregando contas...</option>
+                </select>
+            </div>
+
+            <!-- Conta de Destino (Despesa/Categoria) -->
+            <div>
+                <label class="block text-sm font-medium text-gray-700 mb-1">Conta de Destino (Categoria de Despesa)</label>
+                <select id="account-dest" class="w-full p-2.5 border rounded-lg bg-gray-50 focus:ring-2 focus:ring-blue-500 outline-none" required>
+                    <option value="">Carregando categorias...</option>
+                </select>
+            </div>
+
+            <!-- Valor -->
+            <div>
+                <label class="block text-sm font-medium text-gray-700 mb-1">Valor (R$)</label>
+                <input type="number" id="tx-amount" step="0.01" placeholder="0,00" class="w-full p-2.5 border rounded-lg bg-gray-50 focus:ring-2 focus:ring-blue-500 outline-none" required>
+            </div>
+
+            <!-- Memorando / Descrição -->
+            <div>
+                <label class="block text-sm font-medium text-gray-700 mb-1">Memorando (Descrição)</label>
+                <input type="text" id="tx-memo" placeholder="Ex: Almoço de trabalho" class="w-full p-2.5 border rounded-lg bg-gray-50 focus:ring-2 focus:ring-blue-500 outline-none">
+            </div>
+
+            <button type="submit" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-medium py-3 rounded-lg transition-colors shadow-md">
+                Salvar Transação (Partida Dobrada)
+            </button>
+        </form>
+    </div>
+
+    <script>
+        // CONFIGURAÇÃO DO SUPABASE - PREENCHA COM SEUS DADOS
+        const SUPABASE_URL = "https://SEU_PROJETO.supabase.co";
+        const SUPABASE_ANON_KEY = "SUA_CHAVE_ANON_PUBLICA";
+
+        // Inicializa o cliente do Supabase
+        const supabase = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+        // Elementos do DOM
+        const statusBadge = document.getElementById('status-badge');
+        const selectSource = document.getElementById('account-source');
+        const selectDest = document.getElementById('account-dest');
+        const form = document.getElementById('tx-form');
+
+        // Função auxiliar para gerar UUIDs compatíveis com o KMyMoney (Padrão T000000000000000001)
+        function generateKmmId(prefix) {
+            return prefix + Math.floor(100000 + Math.random() * 900000) + Math.floor(100000 + Math.random() * 900000);
+        }
+
+        // 1. Carregar contas do KMyMoney salvas no Supabase
+        async function fetchAccounts() {
+            try {
+                // KMyMoney tipifica contas em kmmAccounts. accountType: 1=Checkings, 13=Expense, etc.
+                const { data: accounts, error } = await supabase
+                    .from('kmmAccounts')
+                    .select('id, accountName, accountType')
+                    .order('accountName');
+
+                if (error) throw error;
+
+                // Limpa os seletores
+                selectSource.innerHTML = '<option value="">Selecione o banco/carteira</option>';
+                selectDest.innerHTML = '<option value="">Selecione a categoria de despesa</option>';
+
+                accounts.forEach(acc => {
+                    const option = document.createElement('option');
+                    option.value = acc.id;
+                    option.textContent = acc.accountName;
+
+                    // Filtro conceitual simples: se for tipo despesa vai para o destino, senão vai para origem
+                    if (acc.accountType == 13 || acc.accountType == 'Expense') {
+                        selectDest.appendChild(option);
+                    } else {
+                        selectSource.appendChild(option);
+                    }
+                });
+
+                statusBadge.textContent = "Conectado";
+                statusBadge.className = "px-2 py-1 text-xs rounded-full bg-green-100 text-green-800";
+
+            } catch (err) {
+                console.error(err);
+                statusBadge.textContent = "Erro de Conexão";
+                statusBadge.className = "px-2 py-1 text-xs rounded-full bg-red-100 text-red-800";
+            }
+        }
+
+        // 2. Enviar transação respeitando as regras de Partida Dobrada do KMyMoney
+        form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+
+            const sourceId = selectSource.value;
+            const destId = selectDest.value;
+            const amount = parseFloat(document.getElementById('tx-amount').value);
+            const memo = document.getElementById('tx-memo').value;
+            const today = new Date().toISOString().split('T')[0];
+
+            const txId = generateKmmId('T');
+            const splitId1 = generateKmmId('S');
+            const splitId2 = generateKmmId('S');
+
+            try {
+                statusBadge.textContent = "Salvando...";
+                statusBadge.className = "px-2 py-1 text-xs rounded-full bg-yellow-100 text-yellow-800";
+
+                // Passo A: Inserir o registro na tabela principal de transações
+                const { error: txError } = await supabase
+                    .from('kmmTransactions')
+                    .insert([{
+                        id: txId,
+                        entryDate: today,
+                        postDate: today,
+                        memo: memo,
+                        txType: 'N' // Transação normal
+                    }]);
+
+                if (txError) throw txError;
+
+                // Passo B: Inserir as duas "pernas" (Splits) obrigatórias na partida dobrada do KMyMoney
+                const { error: splitsError } = await supabase
+                    .from('kmmSplits')
+                    .insert([
+                        {
+                            id: splitId1,
+                            transactionId: txId,
+                            accountId: sourceId, // Sai dinheiro do banco
+                            shares: (-amount).toString(), // KMyMoney comumente armazena valores como strings de fração ou decimais
+                            value: (-amount).toString(),
+                            postDate: today
+                        },
+                        {
+                            id: splitId2,
+                            transactionId: txId,
+                            accountId: destId, // Entra valor na categoria de despesa
+                            shares: amount.toString(),
+                            value: amount.toString(),
+                            postDate: today
+                        }
+                    ]);
+
+                if (splitsError) throw splitsError;
+
+                alert('Transação enviada com sucesso para o Supabase! Ela aparecerá no seu KMyMoney.');
+                form.reset();
+                fetchAccounts();
+
+            } catch (err) {
+                console.error(err);
+                alert('Erro ao salvar transação: ' + err.message);
+                fetchAccounts();
+            }
+        });
+
+        // Inicializa ao abrir a página
+        fetchAccounts();
+    </script>
+</body>
+</html>
+
